@@ -147,6 +147,8 @@ jobs:
                 --stock-db-write-etf-profiles \
                 --stock-db-write-etf-english-full-names \
                 --stock-db-write-symbol-introductions \
+                --cninfo-symbol-introduction-delay-min 2 \
+                --cninfo-symbol-introduction-delay-max 4 \
                 --cninfo-symbol-introduction-max-runtime-seconds 7200 \
                 --skip-csi-index-components \
                 --csi-index-profile-delay-min 3 \
@@ -215,6 +217,8 @@ jobs:
                 --skip-etf-aum \
                 --skip-csi-index \
                 --stock-db-write-symbol-introductions \
+                --cninfo-symbol-introduction-delay-min 2 \
+                --cninfo-symbol-introduction-delay-max 4 \
                 --cninfo-symbol-introduction-max-runtime-seconds 19800"
               ;;
             csi-index-profiles)
