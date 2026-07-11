@@ -24,8 +24,25 @@ on:
         description: "Optional upstream workflow run id"
         required: false
         default: ""
+      mode:
+        description: "Checkpoint mode"
+        required: false
+        type: choice
+        default: normal
+        options:
+          - normal
+          - resume
+      business_date:
+        description: "Reference business date (YYYY-MM-DD); defaults to Asia/Taipei today"
+        required: false
+        default: ""
+      checkpoint_run_id:
+        description: "Stable checkpoint run id for resume"
+        required: false
+        default: ""
 
 permissions:
+  actions: write
   contents: read
   packages: read
 
@@ -39,6 +56,7 @@ env:
   PRIVATE_REPO: sheng9571/stock-connect
   STOCK_DB_REPO: sheng9571/Stock-DB
   DAILY_REFERENCE_TARGET: ${{ github.event.inputs.target || 'all' }}
+  DAILY_REFERENCE_MODE: ${{ github.event.inputs.mode || 'normal' }}
 
 jobs:
   cn-daily-reference-data:
@@ -46,6 +64,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Record workflow start time
+        run: echo "REFERENCE_WORKFLOW_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout Stock-Connect repo
         uses: actions/checkout@v6
         with:
@@ -94,12 +115,51 @@ jobs:
           fi
 
       - name: Parse daily reference data
+        id: reference_parse
         env:
           TURSO_CSI_CACHE_DATABASE_URL: ${{ secrets.TURSO_CSI_CACHE_DATABASE_URL }}
           TURSO_CSI_CACHE_AUTH_TOKEN: ${{ secrets.TURSO_CSI_CACHE_AUTH_TOKEN }}
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+          INPUT_BUSINESS_DATE: ${{ github.event.inputs.business_date || '' }}
+          INPUT_CHECKPOINT_RUN_ID: ${{ github.event.inputs.checkpoint_run_id || '' }}
         run: |
           mkdir -p cache site
           TARGET="${DAILY_REFERENCE_TARGET:-all}"
+          CHECKPOINT_ARGS=""
+          if [ "$TARGET" = "all" ]; then
+            if [ -z "${TURSO_WORKFLOW_STATE_DATABASE_URL:-}" ] || [ -z "${TURSO_WORKFLOW_STATE_AUTH_TOKEN:-}" ]; then
+              echo "[reference-checkpoint] missing TURSO workflow-state URL/token"
+              exit 1
+            fi
+            BUSINESS_DATE="${INPUT_BUSINESS_DATE:-}"
+            if [ -z "$BUSINESS_DATE" ]; then
+              BUSINESS_DATE="$(TZ=Asia/Taipei date +%F)"
+            fi
+            CHECKPOINT_RUN_ID="${INPUT_CHECKPOINT_RUN_ID:-}"
+            if [ "${DAILY_REFERENCE_MODE}" = "resume" ] && [ -z "$CHECKPOINT_RUN_ID" ]; then
+              echo "[reference-checkpoint] resume requires checkpoint_run_id"
+              exit 1
+            fi
+            if [ -z "$CHECKPOINT_RUN_ID" ]; then
+              CHECKPOINT_RUN_ID="cn-ref-${BUSINESS_DATE}-${GITHUB_RUN_ID}"
+            fi
+            ELAPSED_SECONDS=$(( $(date +%s) - REFERENCE_WORKFLOW_STARTED_AT ))
+            REFERENCE_RUNTIME_SECONDS=$(( 18900 - ELAPSED_SECONDS ))
+            if [ "$REFERENCE_RUNTIME_SECONDS" -lt 60 ]; then
+              echo "[reference-checkpoint] insufficient parsing budget: ${REFERENCE_RUNTIME_SECONDS}s"
+              exit 1
+            fi
+            CHECKPOINT_ARGS="\
+              --reference-business-date ${BUSINESS_DATE} \
+              --reference-run-id ${CHECKPOINT_RUN_ID} \
+              --reference-mode ${DAILY_REFERENCE_MODE} \
+              --reference-max-runtime-seconds ${REFERENCE_RUNTIME_SECONDS} \
+              --reference-progress-json /workspace/stock-db/tmp/CN-reference-progress.json"
+            echo "REFERENCE_BUSINESS_DATE=${BUSINESS_DATE}" >> "$GITHUB_ENV"
+            echo "REFERENCE_CHECKPOINT_RUN_ID=${CHECKPOINT_RUN_ID}" >> "$GITHUB_ENV"
+            echo "[reference-checkpoint] mode=${DAILY_REFERENCE_MODE} run_id=${CHECKPOINT_RUN_ID} business_date=${BUSINESS_DATE} parsing_budget=${REFERENCE_RUNTIME_SECONDS}s"
+          fi
           CSI_CACHE_ARGS=""
           if [ -n "${TURSO_CSI_CACHE_DATABASE_URL:-}" ] && [ -n "${TURSO_CSI_CACHE_AUTH_TOKEN:-}" ]; then
             CSI_CACHE_ARGS="--csi-index-use-file-cache"
@@ -203,6 +263,8 @@ jobs:
             -e TZ=Asia/Taipei \
             -e TURSO_CSI_CACHE_DATABASE_URL="${TURSO_CSI_CACHE_DATABASE_URL}" \
             -e TURSO_CSI_CACHE_AUTH_TOKEN="${TURSO_CSI_CACHE_AUTH_TOKEN}" \
+            -e TURSO_WORKFLOW_STATE_DATABASE_URL="${TURSO_WORKFLOW_STATE_DATABASE_URL}" \
+            -e TURSO_WORKFLOW_STATE_AUTH_TOKEN="${TURSO_WORKFLOW_STATE_AUTH_TOKEN}" \
             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro" \
             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db" \
             -v "${GITHUB_WORKSPACE}/cache:/workspace/cache" \
@@ -210,10 +272,37 @@ jobs:
             "${IMAGE_NAME}" \
             sh -c "
               cd /workspace/stock-connect &&
-              python3 -m stock_connect_monitor.main ${COMMON_ARGS} ${TARGET_ARGS}
+              python3 -m stock_connect_monitor.main ${COMMON_ARGS} ${TARGET_ARGS} ${CHECKPOINT_ARGS}
             "
 
+      - name: Read reference checkpoint progress
+        if: env.DAILY_REFERENCE_TARGET == 'all'
+        run: |
+          PROGRESS="stock-db/tmp/CN-reference-progress.json"
+          if [ ! -f "$PROGRESS" ]; then
+            echo "[reference-checkpoint] progress JSON missing"
+            exit 1
+          fi
+          FINAL="$(jq -r '.final' "$PROGRESS")"
+          PENDING="$(jq -r '.pending' "$PROGRESS")"
+          RUN_ID="$(jq -r '.run_id' "$PROGRESS")"
+          BUSINESS_DATE="$(jq -r '.business_date' "$PROGRESS")"
+          ALREADY_COMPLETED="$(jq -r '.already_completed // false' "$PROGRESS")"
+          echo "REFERENCE_FINAL=${FINAL}" >> "$GITHUB_ENV"
+          echo "REFERENCE_PENDING=${PENDING}" >> "$GITHUB_ENV"
+          echo "REFERENCE_CHECKPOINT_RUN_ID=${RUN_ID}" >> "$GITHUB_ENV"
+          echo "REFERENCE_BUSINESS_DATE=${BUSINESS_DATE}" >> "$GITHUB_ENV"
+          echo "REFERENCE_ALREADY_COMPLETED=${ALREADY_COMPLETED}" >> "$GITHUB_ENV"
+          if [ ! -f stock-db/tmp/CN-reference-task-status.json ]; then
+            echo '{"version":1,"task_status":[]}' > stock-db/tmp/CN-reference-task-status.json
+          fi
+          jq --slurpfile progress "$PROGRESS" '. + {checkpoint: $progress[0]}' \
+            stock-db/tmp/CN-reference-task-status.json > stock-db/tmp/CN-reference-task-status.merged.json
+          mv stock-db/tmp/CN-reference-task-status.merged.json stock-db/tmp/CN-reference-task-status.json
+          echo "[reference-checkpoint] final=${FINAL} pending=${PENDING} already_completed=${ALREADY_COMPLETED} run_id=${RUN_ID}"
+
       - name: Verify CN SQLite DB daily reference data
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true'
         working-directory: stock-db
         run: |
           python3 - <<'PY'
@@ -234,10 +323,24 @@ jobs:
           PY
 
       - name: Check CN SQLite DB health
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true'
         working-directory: stock-db
         run: python3 tools/check_country_db.py databases/countries/CN/current.sqlite --warn-size-mb 80
 
+      - name: Restore cumulative reference baseline
+        if: env.DAILY_REFERENCE_TARGET == 'all' && env.REFERENCE_FINAL == 'true' && env.REFERENCE_ALREADY_COMPLETED != 'true'
+        working-directory: stock-db
+        run: |
+          FIRST_COMMIT="$(git log --reverse --format='%H' --grep="${REFERENCE_CHECKPOINT_RUN_ID}" | head -n 1)"
+          if [ -n "$FIRST_COMMIT" ] && git cat-file -e "${FIRST_COMMIT}^:databases/countries/CN/current.sqlite" 2>/dev/null; then
+            git show "${FIRST_COMMIT}^:databases/countries/CN/current.sqlite" > tmp/CN-before.sqlite
+            echo "[reference-checkpoint] cumulative baseline restored from ${FIRST_COMMIT}^"
+          else
+            echo "[reference-checkpoint] no prior continuation commit; use current run baseline"
+          fi
+
       - name: Generate CN DB compact change log
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true'
         working-directory: stock-db
         run: |
           python3 tools/generate_country_db_change_log.py \
@@ -249,6 +352,7 @@ jobs:
             --output-root .
 
       - name: Generate CN DB manifest and report
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true'
         working-directory: stock-db
         run: |
           python3 tools/generate_db_manifest.py \
@@ -259,6 +363,7 @@ jobs:
             --warn-size-mb 80
 
       - name: Free disk space for LLM image
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true' && (env.DAILY_REFERENCE_TARGET != 'all' || env.REFERENCE_FINAL == 'true')
         run: |
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /usr/local/lib/android || true
@@ -271,12 +376,13 @@ jobs:
 
       - name: Pull LLM summary image
         id: llm_pull
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true' && (env.DAILY_REFERENCE_TARGET != 'all' || env.REFERENCE_FINAL == 'true')
         continue-on-error: true
         run: docker pull ghcr.io/sheng9571/llm-qwen35-4b:UD-Q4_K_XL
 
       - name: Start LLM summary server
         id: llm_start
-        if: steps.llm_pull.outcome == 'success'
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true' && (env.DAILY_REFERENCE_TARGET != 'all' || env.REFERENCE_FINAL == 'true') && steps.llm_pull.outcome == 'success'
         continue-on-error: true
         run: |
           docker run -d \
@@ -298,7 +404,7 @@ jobs:
 
       - name: Add LLM summary to CN DB report
         id: llm_summary
-        if: steps.llm_start.outcome == 'success'
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true' && (env.DAILY_REFERENCE_TARGET != 'all' || env.REFERENCE_FINAL == 'true') && steps.llm_start.outcome == 'success'
         continue-on-error: true
         working-directory: stock-db
         run: |
@@ -315,7 +421,7 @@ jobs:
             --fallback-on-error
 
       - name: Add deterministic summary fallback to CN DB report
-        if: steps.llm_start.outcome != 'success' || steps.llm_summary.outcome != 'success'
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true' && (env.DAILY_REFERENCE_TARGET != 'all' || env.REFERENCE_FINAL == 'true') && (steps.llm_start.outcome != 'success' || steps.llm_summary.outcome != 'success')
         working-directory: stock-db
         run: |
           python3 tools/summarize_country_db_changes_with_llm.py \
@@ -330,6 +436,7 @@ jobs:
         run: docker rm -f stock-db-llm-summary || true
 
       - name: Create Stock-DB daily reference update PR
+        if: env.REFERENCE_ALREADY_COMPLETED != 'true'
         working-directory: stock-db
         env:
           GH_TOKEN: ${{ secrets.STOCK_DB_PAT }}
@@ -345,7 +452,7 @@ jobs:
           BRANCH="bot/update-cn-daily-reference-$(date -u +'%Y%m%d-%H%M%S')"
           git switch -c "$BRANCH"
           git add databases/countries/CN/current.sqlite manifests/countries/CN/latest.json reports/countries/CN/latest.md reports/countries/CN/change-logs/latest.json reports/countries/CN/change-logs/latest.sql
-          git commit -m "Update CN daily reference data (${DAILY_REFERENCE_TARGET})"
+          git commit -m "Update CN daily reference data (${DAILY_REFERENCE_TARGET}) [${REFERENCE_CHECKPOINT_RUN_ID:-standalone}]"
           git push origin "$BRANCH"
 
           BASE_BRANCH="$(git remote show origin | sed -n '/HEAD branch/s/.*: //p')"
@@ -357,10 +464,40 @@ jobs:
             --repo "${STOCK_DB_REPO}" \
             --base "$BASE_BRANCH" \
             --head "$BRANCH" \
-            --title "Update CN daily reference data (${DAILY_REFERENCE_TARGET})" \
+            --title "Update CN daily reference data (${DAILY_REFERENCE_TARGET}) [${REFERENCE_CHECKPOINT_RUN_ID:-standalone}]" \
             --body "Automated CN daily reference data update. Target: ${DAILY_REFERENCE_TARGET}.")"
           echo "[stock-db] created PR: ${PR_URL}"
           gh pr merge "$PR_URL" \
             --repo "${STOCK_DB_REPO}" \
             --squash \
             --delete-branch
+
+      - name: Finalize reference checkpoint
+        if: env.DAILY_REFERENCE_TARGET == 'all' && env.REFERENCE_FINAL == 'true' && env.REFERENCE_ALREADY_COMPLETED != 'true'
+        env:
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+        run: |
+          docker run --rm \
+            -e TURSO_WORKFLOW_STATE_DATABASE_URL="${TURSO_WORKFLOW_STATE_DATABASE_URL}" \
+            -e TURSO_WORKFLOW_STATE_AUTH_TOKEN="${TURSO_WORKFLOW_STATE_AUTH_TOKEN}" \
+            -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro" \
+            "${IMAGE_NAME}" \
+            sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.reference_checkpoint finalize \
+              --run-id \"${REFERENCE_CHECKPOINT_RUN_ID}\""
+
+      - name: Dispatch reference continuation
+        if: env.DAILY_REFERENCE_TARGET == 'all' && env.REFERENCE_FINAL == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "[reference-checkpoint] dispatch resume run_id=${REFERENCE_CHECKPOINT_RUN_ID} pending=${REFERENCE_PENDING}"
+          gh workflow run cn-daily-reference-data.yml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF_NAME}" \
+            -f target=all \
+            -f mode=resume \
+            -f business_date="${REFERENCE_BUSINESS_DATE}" \
+            -f checkpoint_run_id="${REFERENCE_CHECKPOINT_RUN_ID}" \
+            -f triggered_by=cn-daily-reference-continuation \
+            -f source_workflow_run_id="${GITHUB_RUN_ID}"
