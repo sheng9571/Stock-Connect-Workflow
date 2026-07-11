@@ -425,9 +425,25 @@ jobs:
             REF_BRANCH="$(gh repo view "${GITHUB_REPOSITORY}" --json defaultBranchRef --jq '.defaultBranchRef.name')"
           fi
           echo "[workflow] trigger cn-daily-reference-data.yml ref=${REF_BRANCH} target=all"
+          BUSINESS_DATE="$(python3 - <<'PY'
+          import sqlite3
+          con = sqlite3.connect('stock-db/databases/countries/CN/current.sqlite')
+          try:
+              row = con.execute('SELECT max(price_date) FROM instrument_metrics_latest').fetchone()
+              print(row[0] or '')
+          finally:
+              con.close()
+          PY
+          )"
+          if [ -z "$BUSINESS_DATE" ]; then
+            BUSINESS_DATE="$(TZ=Asia/Taipei date +%F)"
+          fi
+          echo "[workflow] daily reference business_date=${BUSINESS_DATE}"
           gh workflow run cn-daily-reference-data.yml \
             --repo "${GITHUB_REPOSITORY}" \
             --ref "$REF_BRANCH" \
             -f target=all \
+            -f mode=normal \
+            -f business_date="${BUSINESS_DATE}" \
             -f triggered_by=cn-daily-market-data \
             -f source_workflow_run_id="${GITHUB_RUN_ID}"
