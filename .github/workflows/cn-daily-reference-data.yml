@@ -40,6 +40,10 @@ on:
         description: "Stable checkpoint run id for resume"
         required: false
         default: ""
+      checkpoint_runtime_minutes:
+        description: "Soft deadline in minutes (10-315); keep 315 for production"
+        required: false
+        default: "315"
 
 permissions:
   actions: write
@@ -123,6 +127,7 @@ jobs:
           TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
           INPUT_BUSINESS_DATE: ${{ github.event.inputs.business_date || '' }}
           INPUT_CHECKPOINT_RUN_ID: ${{ github.event.inputs.checkpoint_run_id || '' }}
+          INPUT_CHECKPOINT_RUNTIME_MINUTES: ${{ github.event.inputs.checkpoint_runtime_minutes || '315' }}
         run: |
           mkdir -p cache site
           TARGET="${DAILY_REFERENCE_TARGET:-all}"
@@ -144,8 +149,15 @@ jobs:
             if [ -z "$CHECKPOINT_RUN_ID" ]; then
               CHECKPOINT_RUN_ID="cn-ref-${BUSINESS_DATE}-${GITHUB_RUN_ID}"
             fi
+            REFERENCE_RUNTIME_MINUTES="${INPUT_CHECKPOINT_RUNTIME_MINUTES:-315}"
+            if ! [[ "$REFERENCE_RUNTIME_MINUTES" =~ ^[0-9]+$ ]] || \
+               [ "$REFERENCE_RUNTIME_MINUTES" -lt 10 ] || \
+               [ "$REFERENCE_RUNTIME_MINUTES" -gt 315 ]; then
+              echo "[reference-checkpoint] runtime must be an integer between 10 and 315 minutes"
+              exit 1
+            fi
             ELAPSED_SECONDS=$(( $(date +%s) - REFERENCE_WORKFLOW_STARTED_AT ))
-            REFERENCE_RUNTIME_SECONDS=$(( 18900 - ELAPSED_SECONDS ))
+            REFERENCE_RUNTIME_SECONDS=$(( REFERENCE_RUNTIME_MINUTES * 60 - ELAPSED_SECONDS ))
             if [ "$REFERENCE_RUNTIME_SECONDS" -lt 60 ]; then
               echo "[reference-checkpoint] insufficient parsing budget: ${REFERENCE_RUNTIME_SECONDS}s"
               exit 1
@@ -158,7 +170,8 @@ jobs:
               --reference-progress-json /workspace/stock-db/tmp/CN-reference-progress.json"
             echo "REFERENCE_BUSINESS_DATE=${BUSINESS_DATE}" >> "$GITHUB_ENV"
             echo "REFERENCE_CHECKPOINT_RUN_ID=${CHECKPOINT_RUN_ID}" >> "$GITHUB_ENV"
-            echo "[reference-checkpoint] mode=${DAILY_REFERENCE_MODE} run_id=${CHECKPOINT_RUN_ID} business_date=${BUSINESS_DATE} parsing_budget=${REFERENCE_RUNTIME_SECONDS}s"
+            echo "REFERENCE_RUNTIME_MINUTES=${REFERENCE_RUNTIME_MINUTES}" >> "$GITHUB_ENV"
+            echo "[reference-checkpoint] mode=${DAILY_REFERENCE_MODE} run_id=${CHECKPOINT_RUN_ID} business_date=${BUSINESS_DATE} runtime_minutes=${REFERENCE_RUNTIME_MINUTES} parsing_budget=${REFERENCE_RUNTIME_SECONDS}s"
           fi
           CSI_CACHE_ARGS=""
           if [ -n "${TURSO_CSI_CACHE_DATABASE_URL:-}" ] && [ -n "${TURSO_CSI_CACHE_AUTH_TOKEN:-}" ]; then
@@ -499,5 +512,6 @@ jobs:
             -f mode=resume \
             -f business_date="${REFERENCE_BUSINESS_DATE}" \
             -f checkpoint_run_id="${REFERENCE_CHECKPOINT_RUN_ID}" \
+            -f checkpoint_runtime_minutes="${REFERENCE_RUNTIME_MINUTES}" \
             -f triggered_by=cn-daily-reference-continuation \
             -f source_workflow_run_id="${GITHUB_RUN_ID}"
