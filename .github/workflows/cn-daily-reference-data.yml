@@ -85,6 +85,12 @@ jobs:
           token: ${{ secrets.STOCK_DB_PAT }}
           path: stock-db
 
+      - name: Checkout workflow helpers
+        uses: actions/checkout@v6
+        with:
+          path: workflow-tools
+          persist-credentials: false
+
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -473,17 +479,12 @@ jobs:
             BASE_BRANCH="$(gh repo view "${STOCK_DB_REPO}" --json defaultBranchRef --jq '.defaultBranchRef.name')"
           fi
 
-          PR_URL="$(gh pr create \
-            --repo "${STOCK_DB_REPO}" \
-            --base "$BASE_BRANCH" \
-            --head "$BRANCH" \
-            --title "Update CN daily reference data (${DAILY_REFERENCE_TARGET}) [${REFERENCE_CHECKPOINT_RUN_ID:-standalone}]" \
-            --body "Automated CN daily reference data update. Target: ${DAILY_REFERENCE_TARGET}.")"
-          echo "[stock-db] created PR: ${PR_URL}"
-          gh pr merge "$PR_URL" \
-            --repo "${STOCK_DB_REPO}" \
-            --squash \
-            --delete-branch
+          bash ../workflow-tools/scripts/create-and-merge-pr.sh \
+            "${STOCK_DB_REPO}" \
+            "$BASE_BRANCH" \
+            "$BRANCH" \
+            "Update CN daily reference data (${DAILY_REFERENCE_TARGET}) [${REFERENCE_CHECKPOINT_RUN_ID:-standalone}]" \
+            "Automated CN daily reference data update. Target: ${DAILY_REFERENCE_TARGET}."
 
       - name: Finalize reference checkpoint
         if: env.DAILY_REFERENCE_TARGET == 'all' && env.REFERENCE_FINAL == 'true' && env.REFERENCE_ALREADY_COMPLETED != 'true'
