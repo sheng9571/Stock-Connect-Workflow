@@ -441,7 +441,7 @@ jobs:
           fi
           echo "[stock-db] create PR base=${BASE_BRANCH} head=${BRANCH}"
 
-          bash ../workflow-tools/scripts/create-and-merge-pr.sh \
+          bash ../workflow-tools/.github/scripts/create-and-merge-pr.sh \
             "${STOCK_DB_REPO}" \
             "$BASE_BRANCH" \
             "$BRANCH" \
