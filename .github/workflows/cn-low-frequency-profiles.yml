@@ -20,6 +20,9 @@ on:
           - industry-classifications
           - csi-industry-classification
           - shenwan-industry-classification
+          - industry-mappings
+          - csi-industry-mapping
+          - shenwan-industry-mapping
 
       mode:
         description: "Fetch mode"
@@ -165,7 +168,8 @@ jobs:
                 --csi-index-profile-delay-max 5 \
                 --stock-db-write-csi-indexes \
                 --industry-classifications all \
-                --stock-db-write-industry-classifications"
+                --industry-mappings all \
+                --stock-db-write-industry-mappings"
               ;;
             sse-stock-profiles)
               TARGET_ARGS="\
@@ -281,6 +285,42 @@ jobs:
                 --industry-classifications shenwan \
                 --stock-db-write-industry-classifications"
               ;;
+            industry-mappings)
+              TARGET_ARGS="\
+                --skip-sse-stock-profile \
+                --skip-szse-stock-profile \
+                --skip-szse-etf-profile \
+                --skip-tradingview-etf-profile \
+                --skip-etf-aum \
+                --skip-csi-index \
+                --industry-classifications all \
+                --industry-mappings all \
+                --stock-db-write-industry-mappings"
+              ;;
+            csi-industry-mapping)
+              TARGET_ARGS="\
+                --skip-sse-stock-profile \
+                --skip-szse-stock-profile \
+                --skip-szse-etf-profile \
+                --skip-tradingview-etf-profile \
+                --skip-etf-aum \
+                --skip-csi-index \
+                --industry-classifications csi \
+                --industry-mappings csi \
+                --stock-db-write-industry-mappings"
+              ;;
+            shenwan-industry-mapping)
+              TARGET_ARGS="\
+                --skip-sse-stock-profile \
+                --skip-szse-stock-profile \
+                --skip-szse-etf-profile \
+                --skip-tradingview-etf-profile \
+                --skip-etf-aum \
+                --skip-csi-index \
+                --industry-classifications shenwan \
+                --industry-mappings shenwan \
+                --stock-db-write-industry-mappings"
+              ;;
             *)
               echo "[stock-db] unknown target: ${LOW_FREQUENCY_TARGET}"
               exit 1
@@ -349,6 +389,12 @@ jobs:
               """,
               "shenwan_industry_categories": """
                   select count(*) from industry_categories where taxonomy_id='sw_2021'
+              """,
+              "csi_industry_mappings": """
+                  select count(*) from instrument_industries where taxonomy_id='csi_industry'
+              """,
+              "shenwan_industry_mappings": """
+                  select count(*) from instrument_industries where taxonomy_id='sw_2021'
               """,
           }
           for name, sql in checks.items():
