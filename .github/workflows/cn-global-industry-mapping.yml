@@ -90,7 +90,7 @@ jobs:
           fi
           CAMPAIGN_KEY="$INPUT_CAMPAIGN_KEY"
           if [ -z "$CAMPAIGN_KEY" ]; then
-            CAMPAIGN_KEY="CN:$(TZ=Asia/Taipei date +%Y-%m):${INPUT_REFRESH_MODE}:qwen4b-hierarchical-v2"
+            CAMPAIGN_KEY="CN:$(TZ=Asia/Taipei date +%Y-%m):${INPUT_REFRESH_MODE}:qwen4b-no-thinking-v3"
           fi
           RUN_ID="$INPUT_RUN_ID"
           if [ -z "$RUN_ID" ]; then
@@ -201,7 +201,7 @@ jobs:
       - name: Start Qwen3.5 4B server
         if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
         run: |
-          docker run -d             --name stock-db-global-industry-llm             -p 8080:8080             -e CTX_SIZE=16384             -e THREADS=4             "${LLM_IMAGE}"
+          docker run -d             --name stock-db-global-industry-llm             -p 8080:8080             -e CTX_SIZE=16384             -e THREADS=4             -e LLAMA_ARG_REASONING=off             -e LLAMA_ARG_THINK_BUDGET=0             "${LLM_IMAGE}"
           for i in {1..180}; do
             if curl -fsS http://localhost:8080/health; then
               echo "[global-industry] Qwen server healthy"
