@@ -90,7 +90,7 @@ jobs:
           fi
           CAMPAIGN_KEY="$INPUT_CAMPAIGN_KEY"
           if [ -z "$CAMPAIGN_KEY" ]; then
-            CAMPAIGN_KEY="CN:$(TZ=Asia/Taipei date +%Y-%m):${INPUT_REFRESH_MODE}:qwen4b-v1"
+            CAMPAIGN_KEY="CN:$(TZ=Asia/Taipei date +%Y-%m):${INPUT_REFRESH_MODE}:qwen4b-hierarchical-v2"
           fi
           RUN_ID="$INPUT_RUN_ID"
           if [ -z "$RUN_ID" ]; then
@@ -219,11 +219,16 @@ jobs:
           TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
           TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
         run: |
-          docker run --rm --network host             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping classify               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --reference-db /workspace/stock-db/databases/reference/global/current.sqlite               --country-init-sql /workspace/stock-db/schema/country/init.sql               --progress-json /workspace/state/round.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'               --deadline-epoch '${MAPPING_DEADLINE_EPOCH}'               --base-url http://localhost:8080/v1               --model '${LLM_MODEL}'               --request-timeout-seconds 300               --candidate-count 10"
+          docker run --rm --network host             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping classify               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --reference-db /workspace/stock-db/databases/reference/global/current.sqlite               --country-init-sql /workspace/stock-db/schema/country/init.sql               --progress-json /workspace/state/round.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'               --deadline-epoch '${MAPPING_DEADLINE_EPOCH}'               --base-url http://localhost:8080/v1               --model '${LLM_MODEL}'               --request-timeout-seconds 300"
 
-      - name: Cleanup Qwen server
+      - name: Capture Qwen diagnostics and cleanup
         if: always()
-        run: docker rm -f stock-db-global-industry-llm || true
+        run: |
+          echo "[global-industry] Qwen container diagnostics"
+          docker logs --tail 200 stock-db-global-industry-llm || true
+          docker stats --no-stream stock-db-global-industry-llm || true
+          free -h || true
+          docker rm -f stock-db-global-industry-llm || true
 
       - name: Verify CN global industry mappings
         if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
