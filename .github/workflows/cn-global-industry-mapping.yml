@@ -1,0 +1,318 @@
+name: CN Global Industry Mapping
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Checkpoint mode"
+        required: true
+        default: "normal"
+        type: choice
+        options:
+          - normal
+          - resume
+      refresh_mode:
+        description: "Stocks to classify"
+        required: true
+        default: "missing-only"
+        type: choice
+        options:
+          - missing-only
+          - full
+      campaign_key:
+        description: "Stable campaign key; empty uses the current Asia/Taipei month"
+        required: false
+        default: ""
+        type: string
+      checkpoint_run_id:
+        description: "Stable checkpoint run id for continuation"
+        required: false
+        default: ""
+        type: string
+      checkpoint_runtime_minutes:
+        description: "Job soft deadline in minutes (10-310)"
+        required: true
+        default: "310"
+        type: string
+  schedule:
+    # 02:00 Asia/Taipei every Sunday. A guard keeps only the first Sunday.
+    - cron: "0 18 * * 6"
+
+permissions:
+  actions: write
+  contents: read
+  packages: read
+
+concurrency:
+  group: stock-db-cn-global-industry-mapping
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Taipei
+  RUNTIME_IMAGE: ghcr.io/sheng9571/stock-cn:latest
+  LLM_IMAGE: ghcr.io/sheng9571/llm-qwen35-9b:UD-Q4_K_XL
+  LLM_MODEL: qwen35-9b
+  PRIVATE_REPO: sheng9571/stock-connect
+  STOCK_DB_REPO: sheng9571/Stock-DB
+
+jobs:
+  classify:
+    name: Infer CN stock GICS and ICB mappings
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve schedule and checkpoint inputs
+        id: setup
+        env:
+          INPUT_MODE: ${{ github.event.inputs.mode || 'normal' }}
+          INPUT_REFRESH_MODE: ${{ github.event.inputs.refresh_mode || 'missing-only' }}
+          INPUT_CAMPAIGN_KEY: ${{ github.event.inputs.campaign_key || '' }}
+          INPUT_RUN_ID: ${{ github.event.inputs.checkpoint_run_id || '' }}
+          INPUT_RUNTIME_MINUTES: ${{ github.event.inputs.checkpoint_runtime_minutes || '310' }}
+        run: |
+          SHOULD_RUN=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            DAY_OF_MONTH="$(TZ=Asia/Taipei date +%d)"
+            if [ "${DAY_OF_MONTH#0}" -gt 7 ]; then
+              SHOULD_RUN=false
+            fi
+          fi
+          echo "should_run=${SHOULD_RUN}" >> "$GITHUB_OUTPUT"
+          if [ "$SHOULD_RUN" != "true" ]; then
+            exit 0
+          fi
+
+          case "$INPUT_RUNTIME_MINUTES" in
+            ''|*[!0-9]*) echo "[global-industry] runtime must be an integer"; exit 1 ;;
+          esac
+          if [ "$INPUT_RUNTIME_MINUTES" -lt 10 ] || [ "$INPUT_RUNTIME_MINUTES" -gt 310 ]; then
+            echo "[global-industry] runtime must be between 10 and 310 minutes"
+            exit 1
+          fi
+          CAMPAIGN_KEY="$INPUT_CAMPAIGN_KEY"
+          if [ -z "$CAMPAIGN_KEY" ]; then
+            CAMPAIGN_KEY="CN:$(TZ=Asia/Taipei date +%Y-%m):${INPUT_REFRESH_MODE}"
+          fi
+          RUN_ID="$INPUT_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            if [ "$INPUT_MODE" = "resume" ]; then
+              echo "[global-industry] resume requires checkpoint_run_id"
+              exit 1
+            fi
+            RUN_ID="global-industry-${GITHUB_RUN_ID}"
+          fi
+          STARTED_AT_EPOCH="$(date +%s)"
+          DEADLINE_EPOCH="$((STARTED_AT_EPOCH + INPUT_RUNTIME_MINUTES * 60))"
+          BUSINESS_DATE="$(TZ=Asia/Taipei date +%F)"
+          {
+            echo "MAPPING_MODE=${INPUT_MODE}"
+            echo "MAPPING_REFRESH_MODE=${INPUT_REFRESH_MODE}"
+            echo "MAPPING_CAMPAIGN_KEY=${CAMPAIGN_KEY}"
+            echo "MAPPING_RUN_ID=${RUN_ID}"
+            echo "MAPPING_RUNTIME_MINUTES=${INPUT_RUNTIME_MINUTES}"
+            echo "MAPPING_DEADLINE_EPOCH=${DEADLINE_EPOCH}"
+            echo "MAPPING_BUSINESS_DATE=${BUSINESS_DATE}"
+          } >> "$GITHUB_ENV"
+          echo "[global-industry] mode=${INPUT_MODE} refresh=${INPUT_REFRESH_MODE} campaign=${CAMPAIGN_KEY} run_id=${RUN_ID} runtime=${INPUT_RUNTIME_MINUTES}m"
+
+      - name: Checkout Stock-Connect repo
+        if: steps.setup.outputs.should_run == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.PRIVATE_REPO }}
+          token: ${{ secrets.STOCK_CONNECT_REPO_TOKEN }}
+          path: stock-connect
+
+      - name: Checkout Stock-DB repo
+        if: steps.setup.outputs.should_run == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.STOCK_DB_REPO }}
+          token: ${{ secrets.STOCK_DB_PAT }}
+          path: stock-db
+
+      - name: Checkout workflow helpers
+        if: steps.setup.outputs.should_run == 'true'
+        uses: actions/checkout@v6
+        with:
+          path: workflow-tools
+          persist-credentials: false
+
+      - name: Login to GitHub Container Registry
+        if: steps.setup.outputs.should_run == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: sheng9571
+          password: ${{ secrets.GHCR_PAT }}
+
+      - name: Free disk space for LLM image
+        if: steps.setup.outputs.should_run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet || true
+          sudo rm -rf /usr/local/lib/android || true
+          sudo rm -rf /opt/ghc || true
+          sudo rm -rf /opt/hostedtoolcache || true
+          docker system prune -af || true
+          docker builder prune -af || true
+          df -h
+          docker system df || true
+
+      - name: Pull classification runtime image
+        if: steps.setup.outputs.should_run == 'true'
+        run: docker pull "${RUNTIME_IMAGE}"
+
+      - name: Prepare mapping checkpoint
+        if: steps.setup.outputs.should_run == 'true'
+        env:
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+        run: |
+          mkdir -p state
+          docker run --rm             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db:ro"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping prepare               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --progress-json /workspace/state/prepare.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'               --mode '${MAPPING_MODE}'               --refresh-mode '${MAPPING_REFRESH_MODE}'               --maintenance-date '${MAPPING_BUSINESS_DATE}'"
+
+      - name: Read mapping checkpoint
+        if: steps.setup.outputs.should_run == 'true'
+        run: |
+          RUN_ID="$(jq -r '.run_id' state/prepare.json)"
+          PENDING="$(jq -r '.pending' state/prepare.json)"
+          ALREADY_COMPLETED="$(jq -r '.already_completed' state/prepare.json)"
+          FINAL=false
+          if [ "$PENDING" = "0" ] && [ "$ALREADY_COMPLETED" != "true" ]; then
+            FINAL=true
+          fi
+          {
+            echo "MAPPING_RUN_ID=${RUN_ID}"
+            echo "MAPPING_PENDING_BEFORE=${PENDING}"
+            echo "MAPPING_ALREADY_COMPLETED=${ALREADY_COMPLETED}"
+            echo "MAPPING_FINAL=${FINAL}"
+          } >> "$GITHUB_ENV"
+          echo "[global-industry] prepared run_id=${RUN_ID} pending=${PENDING} already_completed=${ALREADY_COMPLETED}"
+
+      - name: Snapshot CN SQLite DB before update
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        run: |
+          mkdir -p stock-db/tmp
+          cp stock-db/databases/countries/CN/current.sqlite stock-db/tmp/CN-before.sqlite
+
+      - name: Pull Qwen3.5 9B image
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        run: docker pull "${LLM_IMAGE}"
+
+      - name: Start Qwen3.5 9B server
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        run: |
+          docker run -d             --name stock-db-global-industry-llm             -p 8080:8080             -e CTX_SIZE=32768             -e THREADS=4             "${LLM_IMAGE}"
+          for i in {1..180}; do
+            if curl -fsS http://localhost:8080/health; then
+              echo "[global-industry] Qwen server healthy"
+              exit 0
+            fi
+            docker logs --tail 20 stock-db-global-industry-llm || true
+            sleep 5
+          done
+          docker logs stock-db-global-industry-llm || true
+          exit 1
+
+      - name: Classify stock GICS and ICB mappings
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        env:
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+        run: |
+          docker run --rm --network host             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping classify               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --reference-db /workspace/stock-db/databases/reference/global/current.sqlite               --country-init-sql /workspace/stock-db/schema/country/init.sql               --progress-json /workspace/state/round.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'               --deadline-epoch '${MAPPING_DEADLINE_EPOCH}'               --base-url http://localhost:8080/v1               --model '${LLM_MODEL}'               --request-timeout-seconds 300               --candidate-count 10"
+
+      - name: Cleanup Qwen server
+        if: always()
+        run: docker rm -f stock-db-global-industry-llm || true
+
+      - name: Verify CN global industry mappings
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        working-directory: stock-db
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          db = "databases/countries/CN/current.sqlite"
+          with sqlite3.connect(db) as con:
+              stock_count = con.execute("SELECT count(*) FROM instruments WHERE country_code='CN' AND instrument_type='stock'").fetchone()[0]
+              gics_count = con.execute("SELECT count(*) FROM instrument_industries WHERE taxonomy_id='gics'").fetchone()[0]
+              icb_count = con.execute("SELECT count(*) FROM instrument_industries WHERE taxonomy_id='icb'").fetchone()[0]
+              mismatched = con.execute("""
+                  SELECT count(*) FROM instruments i
+                  WHERE i.country_code='CN' AND i.instrument_type='stock'
+                    AND ((EXISTS (SELECT 1 FROM instrument_industries x WHERE x.instrument_id=i.id AND x.taxonomy_id='gics'))
+                      != (EXISTS (SELECT 1 FROM instrument_industries x WHERE x.instrument_id=i.id AND x.taxonomy_id='icb')))
+              """).fetchone()[0]
+              non_leaf = con.execute("""
+                  SELECT count(*) FROM instrument_industries ii
+                  JOIN industry_categories c
+                    ON c.taxonomy_id=ii.taxonomy_id AND c.category_code=ii.category_code
+                  WHERE ii.taxonomy_id IN ('gics','icb') AND c.level != 4
+              """).fetchone()[0]
+              foreign_keys = con.execute("PRAGMA foreign_key_check").fetchall()
+          print(f"[global-industry] verify stocks={stock_count} gics={gics_count} icb={icb_count} mismatched={mismatched} non_leaf={non_leaf}")
+          if mismatched or non_leaf or foreign_keys:
+              raise SystemExit(f"global industry DB validation failed: mismatched={mismatched} non_leaf={non_leaf} fk={foreign_keys[:5]}")
+          PY
+
+      - name: Generate CN DB change log and manifest
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        working-directory: stock-db
+        run: |
+          python3 tools/check_country_db.py databases/countries/CN/current.sqlite --warn-size-mb 80
+          python3 tools/generate_country_db_change_log.py             --before-db tmp/CN-before.sqlite             --after-db databases/countries/CN/current.sqlite             --country CN             --job "cn-global-industry-mapping:${MAPPING_CAMPAIGN_KEY}"             --output-root .
+          python3 tools/generate_db_manifest.py             databases/countries/CN/current.sqlite             --country CN             --job "cn-global-industry-mapping-${MAPPING_REFRESH_MODE}"             --output-root .             --warn-size-mb 80
+
+      - name: Create and merge Stock-DB mapping PR
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        working-directory: stock-db
+        env:
+          GH_TOKEN: ${{ secrets.STOCK_DB_PAT }}
+        run: |
+          if git diff --quiet --exit-code; then
+            echo "[stock-db] no mapping changes to commit"
+            exit 0
+          fi
+          git config user.name "stock-db-bot"
+          git config user.email "stock-db-bot@users.noreply.github.com"
+          BRANCH="bot/update-cn-global-industry-$(date -u +'%Y%m%d-%H%M%S')"
+          git switch -c "$BRANCH"
+          git add databases/countries/CN/current.sqlite             manifests/countries/CN/latest.json             reports/countries/CN/latest.md             reports/countries/CN/change-logs/latest.json             reports/countries/CN/change-logs/latest.sql
+          git commit -m "Update CN global industry mappings"
+          git push origin "$BRANCH"
+          BASE_BRANCH="$(git remote show origin | sed -n '/HEAD branch/s/.*: //p')"
+          if [ -z "$BASE_BRANCH" ] || [ "$BASE_BRANCH" = "(unknown)" ]; then
+            BASE_BRANCH="$(gh repo view "${STOCK_DB_REPO}" --json defaultBranchRef --jq '.defaultBranchRef.name')"
+          fi
+          test -n "$BASE_BRANCH"
+          bash ../workflow-tools/.github/scripts/create-and-merge-pr.sh             "${STOCK_DB_REPO}"             "$BASE_BRANCH"             "$BRANCH"             "Update CN global industry mappings"             "Automated GICS and ICB mapping update. campaign=${MAPPING_CAMPAIGN_KEY}."
+
+      - name: Commit mapping checkpoint after DB persistence
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_PENDING_BEFORE != '0'
+        env:
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+        run: |
+          docker run --rm             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db:ro"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping commit               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --progress-json /workspace/state/round.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'"
+          PENDING="$(jq -r '.checkpoint.pending' state/round.json)"
+          FINAL="$(jq -r '.checkpoint.final' state/round.json)"
+          {
+            echo "MAPPING_PENDING=${PENDING}"
+            echo "MAPPING_FINAL=${FINAL}"
+          } >> "$GITHUB_ENV"
+          echo "[global-industry] checkpoint pending=${PENDING} final=${FINAL}"
+
+      - name: Finalize completed mapping campaign
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_FINAL == 'true'
+        env:
+          TURSO_WORKFLOW_STATE_DATABASE_URL: ${{ secrets.TURSO_WORKFLOW_STATE_DATABASE_URL }}
+          TURSO_WORKFLOW_STATE_AUTH_TOKEN: ${{ secrets.TURSO_WORKFLOW_STATE_AUTH_TOKEN }}
+        run: |
+          docker run --rm             -e TURSO_WORKFLOW_STATE_DATABASE_URL             -e TURSO_WORKFLOW_STATE_AUTH_TOKEN             -v "${GITHUB_WORKSPACE}/stock-connect:/workspace/stock-connect:ro"             -v "${GITHUB_WORKSPACE}/stock-db:/workspace/stock-db:ro"             -v "${GITHUB_WORKSPACE}/state:/workspace/state"             "${RUNTIME_IMAGE}"             sh -c "cd /workspace/stock-connect && python3 -m stock_connect_monitor.global_industry_mapping finalize               --country-db /workspace/stock-db/databases/countries/CN/current.sqlite               --progress-json /workspace/state/round.json               --campaign-key '${MAPPING_CAMPAIGN_KEY}'               --run-id '${MAPPING_RUN_ID}'"
+
+      - name: Dispatch mapping continuation
+        if: steps.setup.outputs.should_run == 'true' && env.MAPPING_ALREADY_COMPLETED != 'true' && env.MAPPING_FINAL == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "[global-industry] dispatch resume run_id=${MAPPING_RUN_ID} pending=${MAPPING_PENDING}"
+          gh workflow run cn-global-industry-mapping.yml             --repo "${GITHUB_REPOSITORY}"             --ref "${GITHUB_REF_NAME}"             -f mode=resume             -f refresh_mode="${MAPPING_REFRESH_MODE}"             -f campaign_key="${MAPPING_CAMPAIGN_KEY}"             -f checkpoint_run_id="${MAPPING_RUN_ID}"             -f checkpoint_runtime_minutes="${MAPPING_RUNTIME_MINUTES}"
