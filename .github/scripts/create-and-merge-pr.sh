@@ -41,7 +41,7 @@ find_existing_pr() {
     --repo "$repo" \
     --base "$base_branch" \
     --head "$head_branch" \
-    --state all \
+    --state open \
     --limit 1 \
     --json url \
     --jq '.[0].url // ""'
