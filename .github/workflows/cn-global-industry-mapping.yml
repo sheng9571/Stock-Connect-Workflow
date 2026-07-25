@@ -35,7 +35,7 @@ on:
         default: "310"
         type: string
   schedule:
-    # Daily checks resume active/deferred campaigns. Only the first Sunday may start a new one.
+    # Daily checks resume active/deferred campaigns. First Sunday starts missing-only, except June uses full.
     - cron: "0 18 * * *"
 
 permissions:
@@ -97,6 +97,9 @@ jobs:
             DAY_OF_WEEK="$(TZ=Asia/Taipei date +%u)"
             if [ "${DAY_OF_MONTH#0}" -gt 7 ] || [ "$DAY_OF_WEEK" -ne 7 ]; then
               ALLOW_NEW_CAMPAIGN=false
+            elif [ "$(TZ=Asia/Taipei date +%m)" = "06" ]; then
+              INPUT_REFRESH_MODE=full
+              echo "[global-industry] annual June campaign uses full refresh"
             fi
           fi
 
@@ -396,15 +399,37 @@ jobs:
               """).fetchone()[0]
               non_leaf = con.execute("""
                   SELECT count(*) FROM instrument_industries ii
+                  JOIN instruments i ON i.id=ii.instrument_id
                   JOIN industry_categories c
                     ON c.taxonomy_id=ii.taxonomy_id AND c.category_code=ii.category_code
-                  WHERE ii.taxonomy_id IN ('gics','icb') AND c.level != 4
+                  WHERE i.instrument_type='stock'
+                    AND ii.taxonomy_id IN ('gics','icb') AND c.level != 4
+              """).fetchone()[0]
+              etf_mismatched = con.execute("""
+                  SELECT count(*) FROM instruments i
+                  WHERE i.country_code='CN' AND i.instrument_type='etf'
+                    AND ((EXISTS (
+                      SELECT 1 FROM instrument_industries x
+                      WHERE x.instrument_id=i.id AND x.taxonomy_id='gics'
+                    )) != (EXISTS (
+                      SELECT 1 FROM instrument_industries x
+                      WHERE x.instrument_id=i.id AND x.taxonomy_id='icb'
+                    )))
+              """).fetchone()[0]
+              etf_invalid = con.execute("""
+                  SELECT count(*) FROM instrument_industries ii
+                  JOIN instruments i ON i.id=ii.instrument_id
+                  JOIN industry_categories c
+                    ON c.taxonomy_id=ii.taxonomy_id AND c.category_code=ii.category_code
+                  WHERE i.instrument_type='etf' AND ii.taxonomy_id IN ('gics','icb')
+                    AND (c.level NOT BETWEEN 1 AND 4 OR ii.source_effective_date IS NULL)
               """).fetchone()[0]
               foreign_keys = con.execute("PRAGMA foreign_key_check").fetchall()
-          if mismatched or non_leaf or foreign_keys:
+          if mismatched or non_leaf or etf_mismatched or etf_invalid or foreign_keys:
               raise SystemExit(
-                  f"global industry validation failed: mismatched={mismatched} "
-                  f"non_leaf={non_leaf} fk={foreign_keys[:5]}"
+                  f"global industry validation failed: stock_mismatched={mismatched} "
+                  f"stock_non_leaf={non_leaf} etf_mismatched={etf_mismatched} "
+                  f"etf_invalid={etf_invalid} fk={foreign_keys[:5]}"
               )
           PY
           python3 tools/generate_country_db_change_log.py \
