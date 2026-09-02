@@ -110,10 +110,14 @@ jobs:
               echo "LLM server is healthy"
               exit 0
             fi
-            docker logs --tail 20 stock-db-llm-summary-test || true
+            echo "--- container logs (attempt $i) ---"
+            docker logs --tail 40 stock-db-llm-summary-test 2>&1 || true
+            echo "--- container inspect ---"
+            docker inspect stock-db-llm-summary-test --format='Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' || true
             sleep 5
           done
-          docker logs stock-db-llm-summary-test || true
+          echo "--- final container logs ---"
+          docker logs stock-db-llm-summary-test 2>&1 || true
           exit 1
 
       - name: Run LLM summary tool
