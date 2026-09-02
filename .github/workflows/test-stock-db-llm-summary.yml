@@ -136,10 +136,13 @@ jobs:
 
       - name: Probe llama-server startup
         run: |
-          docker run --rm \
+          sudo apt-get install -y --no-install-recommends strace || true
+          docker run --rm --cap-add=SYS_PTRACE \
             -e CTX_SIZE=512 \
             -e THREADS=2 \
-            "${LLM_IMAGE}" 2>&1 | head -50 || true
+            --entrypoint="" \
+            "${LLM_IMAGE}" \
+            sh -c "strace -e trace=execve,openat,mmap,signal llama-server --model /models/model.gguf --port 8080 2>&1 | tail -30" || true
 
       - name: Start LLM server
         run: |
