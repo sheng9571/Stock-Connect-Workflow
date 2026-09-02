@@ -15,7 +15,7 @@ jobs:
 
     env:
       STOCK_DB_REPO: sheng9571/Stock-DB
-      LLM_IMAGE: ghcr.io/sheng9571/llm-nanbeige42-3b:Q4_K_M
+      LLM_IMAGE: ghcr.io/sheng9571/llm-minicpm5-1b:Q8_0
 
     steps:
       - name: Checkout Stock-DB repo
@@ -99,6 +99,8 @@ jobs:
 
       - name: Start LLM server
         run: |
+          echo "--- system memory before start ---"
+          free -h
           docker run -d \
             --name stock-db-llm-summary-test \
             -p 8080:8080 \
@@ -114,6 +116,8 @@ jobs:
             docker logs --tail 40 stock-db-llm-summary-test 2>&1 || true
             echo "--- container inspect ---"
             docker inspect stock-db-llm-summary-test --format='Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' || true
+            echo "--- memory ---"
+            free -h || true
             sleep 5
           done
           echo "--- final container logs ---"
