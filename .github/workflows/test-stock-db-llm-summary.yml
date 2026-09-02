@@ -122,6 +122,13 @@ jobs:
       - name: Pull LLM image
         run: docker pull "${LLM_IMAGE}"
 
+      - name: Check CPU flags
+        run: |
+          echo "--- CPU flags ---"
+          grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx|avx2|avx512|sse4_2|fma)' | sort || true
+          echo "--- CPU model ---"
+          grep -m1 'model name' /proc/cpuinfo || true
+
       - name: Start LLM server
         run: |
           echo "--- system memory before start ---"
