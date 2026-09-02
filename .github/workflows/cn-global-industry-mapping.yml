@@ -50,7 +50,7 @@ concurrency:
 env:
   TZ: Asia/Taipei
   RUNTIME_IMAGE: ghcr.io/sheng9571/stock-cn:latest
-  LLM_IMAGE: ghcr.io/sheng9571/llm-qwen35-4b:UD-Q4_K_XL
+  LLM_IMAGE: ghcr.io/sheng9571/llm-qwen35-4b:Q4_K_M
   LLM_MODEL: qwen35-4b
   GROQ_MODEL: openai/gpt-oss-20b
   PRIVATE_REPO: sheng9571/stock-connect
