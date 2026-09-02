@@ -134,6 +134,13 @@ jobs:
           docker run --rm --entrypoint="" "${LLM_IMAGE}" \
             sh -c "objdump -d /usr/local/bin/llama-server 2>/dev/null | grep -c 'zmm\|avx512' || echo 'no avx512 found'; ldd /usr/local/bin/llama-server"
 
+      - name: Probe llama-server startup
+        run: |
+          docker run --rm \
+            -e CTX_SIZE=512 \
+            -e THREADS=2 \
+            "${LLM_IMAGE}" 2>&1 | head -50 || true
+
       - name: Start LLM server
         run: |
           echo "--- system memory before start ---"
