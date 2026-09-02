@@ -129,6 +129,11 @@ jobs:
           echo "--- CPU model ---"
           grep -m1 'model name' /proc/cpuinfo || true
 
+      - name: Inspect llama-server binary
+        run: |
+          docker run --rm --entrypoint="" "${LLM_IMAGE}" \
+            sh -c "objdump -d /usr/local/bin/llama-server 2>/dev/null | grep -c 'zmm\|avx512' || echo 'no avx512 found'; ldd /usr/local/bin/llama-server"
+
       - name: Start LLM server
         run: |
           echo "--- system memory before start ---"
