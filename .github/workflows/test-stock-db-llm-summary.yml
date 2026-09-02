@@ -2,6 +2,18 @@ name: Test Stock-DB LLM Summary
 
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: "LLM image to test"
+        required: true
+        type: choice
+        default: minicpm5-1b
+        options:
+          - minicpm5-1b
+          - nanbeige42-3b
+          - qwen35-2b
+          - qwen35-4b
+          - qwen35-9b
 
 permissions:
   contents: read
@@ -15,9 +27,22 @@ jobs:
 
     env:
       STOCK_DB_REPO: sheng9571/Stock-DB
-      LLM_IMAGE: ghcr.io/sheng9571/llm-minicpm5-1b:Q8_0
 
     steps:
+      - name: Resolve LLM image
+        run: |
+          case "${{ inputs.model }}" in
+            minicpm5-1b)   IMAGE="ghcr.io/sheng9571/llm-minicpm5-1b:Q8_0" ;;
+            nanbeige42-3b) IMAGE="ghcr.io/sheng9571/llm-nanbeige42-3b:Q4_K_M" ;;
+            qwen35-2b)     IMAGE="ghcr.io/sheng9571/llm-qwen35-2b:Q4_K_M" ;;
+            qwen35-4b)     IMAGE="ghcr.io/sheng9571/llm-qwen35-4b:Q4_K_M" ;;
+            qwen35-9b)     IMAGE="ghcr.io/sheng9571/llm-qwen35-9b:Q4_K_M" ;;
+            *) echo "Unknown model: ${{ inputs.model }}"; exit 1 ;;
+          esac
+          echo "LLM_IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+          echo "LLM_MODEL=${{ inputs.model }}" >> "$GITHUB_ENV"
+          echo "Selected image: ${IMAGE}"
+
       - name: Checkout Stock-DB repo
         uses: actions/checkout@v6
         with:
@@ -131,7 +156,7 @@ jobs:
             --change-log reports/countries/CN/change-logs/latest.json \
             --report reports/countries/CN/latest.md \
             --base-url http://localhost:8080/v1 \
-            --model qwen35-4b \
+            --model "${LLM_MODEL}" \
             --timeout 300 \
             --max-tokens 1200 \
             --retries 2
